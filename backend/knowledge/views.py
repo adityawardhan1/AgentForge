@@ -11,6 +11,40 @@ from .pdf_processor import extract_text_from_pdf
 logger = logging.getLogger(__name__)
 
 
+def index_to_rag(instance):
+    """Index document into RAG vector store."""
+    try:
+        from .rag_service import index_document
+        if instance.extracted_text:
+            chunks = index_document(
+                agent_id=instance.agent_id,
+                kb_id=instance.id,
+                title=instance.title,
+                text=instance.extracted_text
+            )
+            logger.info(f"Indexed {chunks} chunks for '{instance.title}'")
+            return chunks
+    except ImportError:
+        logger.warning("RAG service not available (dependencies not installed)")
+    except Exception as e:
+        logger.error(f"Error indexing to RAG: {e}")
+    return 0
+
+
+def delete_from_rag(agent_id, kb_id):
+    """Delete document from RAG vector store."""
+    try:
+        from .rag_service import delete_document
+        deleted = delete_document(agent_id=agent_id, kb_id=kb_id)
+        logger.info(f"Deleted {deleted} chunks from RAG")
+        return deleted
+    except ImportError:
+        pass
+    except Exception as e:
+        logger.error(f"Error deleting from RAG: {e}")
+    return 0
+
+
 class KnowledgeBaseViewSet(viewsets.ModelViewSet):
     """
     ViewSet for managing knowledge base documents.
@@ -42,7 +76,7 @@ class KnowledgeBaseViewSet(viewsets.ModelViewSet):
     
     def perform_create(self, serializer):
         """
-        Handle file upload and extract text from PDF.
+        Handle file upload, extract text from PDF, and index for RAG.
         """
         instance = serializer.save()
         
@@ -55,13 +89,16 @@ class KnowledgeBaseViewSet(viewsets.ModelViewSet):
                 logger.info(
                     f"Extracted {len(extracted_text)} chars from {instance.title}"
                 )
+                
+                # Index into RAG vector store
+                index_to_rag(instance)
+                
             except Exception as e:
                 logger.error(f"Error extracting PDF text: {str(e)}")
-                # Don't fail the upload, just log the error
     
     def perform_update(self, serializer):
         """
-        Handle file update and re-extract text if file changed.
+        Handle file update, re-extract text, and re-index for RAG.
         """
         instance = serializer.save()
         
@@ -72,8 +109,20 @@ class KnowledgeBaseViewSet(viewsets.ModelViewSet):
                     extracted_text = extract_text_from_pdf(instance.file.path)
                     instance.extracted_text = extracted_text
                     instance.save()
+                    
+                    # Re-index into RAG vector store
+                    index_to_rag(instance)
+                    
                 except Exception as e:
                     logger.error(f"Error extracting PDF text: {str(e)}")
+    
+    def perform_destroy(self, instance):
+        """Delete document from RAG and database."""
+        # Delete from RAG first
+        delete_from_rag(instance.agent_id, instance.id)
+        
+        # Then delete from database
+        instance.delete()
     
     def create(self, request, *args, **kwargs):
         """
@@ -93,3 +142,4 @@ class KnowledgeBaseViewSet(viewsets.ModelViewSet):
             )
         
         return super().create(request, *args, **kwargs)
+

@@ -1,10 +1,12 @@
 """
-AI Service for OpenAI GPT-4 integration.
+AI Service for OpenAI/OpenRouter GPT integration.
 
-This module handles all interactions with the OpenAI API,
+This module handles all interactions with the OpenAI-compatible API,
 including building message context and extracting relevant knowledge.
+Supports OpenRouter and other OpenAI-compatible providers.
 """
 
+import os
 import time
 import logging
 from openai import OpenAI
@@ -12,10 +14,21 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
-# Initialize OpenAI client
+# Initialize OpenAI client (supports OpenRouter via base_url)
 client = None
 if settings.OPENAI_API_KEY:
-    client = OpenAI(api_key=settings.OPENAI_API_KEY)
+    # Use OpenRouter base URL if specified, otherwise default to OpenAI
+    base_url = getattr(settings, 'OPENAI_BASE_URL', None) or os.getenv('OPENAI_BASE_URL')
+    
+    if base_url:
+        client = OpenAI(api_key=settings.OPENAI_API_KEY, base_url=base_url)
+        logger.info(f"AI client initialized with custom base URL: {base_url}")
+    else:
+        client = OpenAI(api_key=settings.OPENAI_API_KEY)
+        logger.info("AI client initialized with OpenAI")
+
+# Default model (can be overridden via env var for OpenRouter models)
+DEFAULT_MODEL = os.getenv('AI_MODEL', 'gpt-4')
 
 
 def get_ai_response(
@@ -74,9 +87,9 @@ def get_ai_response(
         # Add current user message
         messages.append({"role": "user", "content": user_message})
         
-        # Call OpenAI API
+        # Call OpenAI-compatible API
         response = client.chat.completions.create(
-            model="gpt-4",
+            model=DEFAULT_MODEL,
             messages=messages,
             temperature=temperature,
             max_tokens=max_tokens
@@ -105,24 +118,40 @@ def get_ai_response(
 
 def extract_relevant_knowledge(agent, user_message: str) -> str:
     """
-    Extract relevant parts of knowledge base for context.
+    Extract relevant parts of knowledge base using RAG semantic search.
     
-    This is a simple implementation that returns all active knowledge.
-    For production, consider using embeddings for semantic search.
+    Uses ChromaDB vector store and sentence-transformers for semantic similarity.
+    Falls back to simple text extraction if RAG is not available.
     
     Args:
         agent: The Agent model instance
-        user_message: The user's message (can be used for relevance filtering)
+        user_message: The user's message for semantic search
     
     Returns:
-        str: Combined knowledge context string (limited to 2000 chars)
+        str: Relevant knowledge context string
     """
+    # Try RAG-based semantic search first
+    try:
+        from knowledge.rag_service import get_relevant_context
+        context = get_relevant_context(
+            agent_id=agent.id,
+            query=user_message,
+            max_chars=2000
+        )
+        if context:
+            logger.info(f"RAG returned {len(context)} chars of context")
+            return context
+    except ImportError:
+        logger.warning("RAG service not available, using fallback")
+    except Exception as e:
+        logger.error(f"RAG search error: {e}")
+    
+    # Fallback to simple text extraction
     knowledge_bases = agent.knowledge_bases.filter(is_active=True)
     
     if not knowledge_bases.exists():
         return ""
     
-    # Combine all knowledge (limit each document and total)
     combined_knowledge = []
     total_chars = 0
     max_total_chars = 2000
@@ -132,7 +161,6 @@ def extract_relevant_knowledge(agent, user_message: str) -> str:
         if not kb.extracted_text:
             continue
             
-        # Truncate each document
         doc_text = kb.extracted_text[:max_per_doc]
         doc_entry = f"Document: {kb.title}\n{doc_text}"
         
@@ -143,3 +171,4 @@ def extract_relevant_knowledge(agent, user_message: str) -> str:
         total_chars += len(doc_entry)
     
     return "\n\n".join(combined_knowledge)
+

@@ -74,6 +74,8 @@ class ChatRequestSerializer(serializers.Serializer):
     session_id = serializers.CharField(
         required=False,
         allow_blank=True,
+        allow_null=True,
+        default=None,
         help_text="Session ID for continuing a conversation"
     )
     message = serializers.CharField(

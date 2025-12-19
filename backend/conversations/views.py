@@ -38,8 +38,11 @@ def chat(request):
         "response_time_ms": 234
     }
     """
+    logger.info(f"Chat request received: {request.data}")
+    
     serializer = ChatRequestSerializer(data=request.data)
     if not serializer.is_valid():
+        logger.error(f"Chat serializer errors: {serializer.errors}")
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
     
     agent_id = serializer.validated_data['agent_id']
